@@ -57,9 +57,25 @@ namespace CppAst.CodeGen.CSharp
                     }
                 }
 
+                // Zero-width bitfields force alignment to the next storage unit without creating a member.
+                if (cppField.BitFieldWidth == 0)
+                {
+                    if (csBitFieldStorage != null)
+                    {
+                        csBitFieldStorage.CurrentBitWidth = csBitFieldStorage.MaxBitWidth;
+                    }
+                    return null;
+                }
+
+                var fieldCanonicalType = cppField.Type.GetCanonicalType();
+                if (fieldCanonicalType is CppEnum cppEnum)
+                {
+                    fieldCanonicalType = cppEnum.IntegerType.GetCanonicalType();
+                }
+
                 if (csBitFieldStorage == null || (csBitFieldStorage.CurrentBitWidth + cppField.BitFieldWidth) > csBitFieldStorage.MaxBitWidth)
                 {
-                    var canonicalType = (CppPrimitiveType)cppField.Type.GetCanonicalType();
+                    var canonicalType = (CppPrimitiveType)fieldCanonicalType;
                     csBitFieldStorage = new CSharpBitField(BitFieldName + csContainer.Members.Count)
                     {
                         Visibility = CSharpVisibility.Private,
@@ -123,7 +139,8 @@ namespace CppAst.CodeGen.CSharp
                 }
 
                 int currentBitOffset = csBitFieldStorage.CurrentBitWidth;
-                csBitFieldStorage.CurrentBitWidth += cppField.BitFieldWidth;
+                int bitWidth = cppField.BitFieldWidth;
+                csBitFieldStorage.CurrentBitWidth += bitWidth;
 
                 var csProperty = new CSharpProperty(csFieldName)
                 {
@@ -133,33 +150,147 @@ namespace CppAst.CodeGen.CSharp
                 converter.ApplyDefaultVisibility(csProperty, csContainer);
                 csProperty.Comment = converter.GetCSharpComment(cppField, csProperty);
 
-                var bitmask = (1L << cppField.BitFieldWidth) - 1;
-                var bitmaskStr = $"0b{Convert.ToString(bitmask, 2)}";
-                var notBitMaskStr = Convert.ToString(~(bitmask << currentBitOffset), 2);
-                if (notBitMaskStr.Length > csBitFieldStorage.MaxBitWidth)
+                ulong bitmask = bitWidth >= 64 ? ulong.MaxValue : ((1UL << bitWidth) - 1UL);
+                var bitmaskStr = $"0b{Convert.ToString(unchecked((long)bitmask), 2)}";
+                ulong storageMask = csBitFieldStorage.MaxBitWidth >= 64 ? ulong.MaxValue : ((1UL << csBitFieldStorage.MaxBitWidth) - 1UL);
+                ulong notBitMask = (~(bitmask << currentBitOffset)) & storageMask;
+                var notBitMaskStr = Convert.ToString(unchecked((long)notBitMask), 2);
+                if (csBitFieldStorage.MaxBitWidth <= 64 && notBitMaskStr.Length < csBitFieldStorage.MaxBitWidth)
                 {
-                    notBitMaskStr = notBitMaskStr.Substring(notBitMaskStr.Length - csBitFieldStorage.MaxBitWidth);
+                    notBitMaskStr = notBitMaskStr.PadLeft(csBitFieldStorage.MaxBitWidth, '0');
                 }
 
                 csProperty.ReturnType = converter.GetCSharpType(cppField.Type, csProperty);
+
+                var unwrappedReturnType = csProperty.ReturnType is CSharpTypeWithAttributes typeWithAttributes
+                    ? typeWithAttributes.ElementType
+                    : csProperty.ReturnType;
+                var storagePrimitiveKind = (csBitFieldStorage.FieldType as CSharpPrimitiveType)?.Kind;
+                bool isNarrowStorage = storagePrimitiveKind is CSharpPrimitiveKind.Byte
+                    or CSharpPrimitiveKind.SByte
+                    or CSharpPrimitiveKind.Short
+                    or CSharpPrimitiveKind.UShort;
+                bool isBoolReturn = unwrappedReturnType is CSharpPrimitiveType { Kind: CSharpPrimitiveKind.Bool };
+                bool isValueSigned = IsSignedBitFieldType(unwrappedReturnType, fieldCanonicalType, converter.Options);
+                bool isSignedReturn = !isBoolReturn && unwrappedReturnType is not CSharpEnum && isValueSigned;
+                bool isStorageSigned = storagePrimitiveKind is CSharpPrimitiveKind.SByte
+                    or CSharpPrimitiveKind.Short
+                    or CSharpPrimitiveKind.Int
+                    or CSharpPrimitiveKind.Long
+                    or CSharpPrimitiveKind.IntPtr;
+                bool needsSignedMaskCastInGetter = (storagePrimitiveKind == CSharpPrimitiveKind.Int && bitWidth >= 32)
+                    || (storagePrimitiveKind == CSharpPrimitiveKind.Long && bitWidth >= 64);
+                bool needsUncheckedValueCast = !isBoolReturn && !isNarrowStorage && (isStorageSigned != isValueSigned);
+                CSharpType? intermediateValueType = null;
+                if (!isBoolReturn && unwrappedReturnType is CSharpStruct && fieldCanonicalType is CppPrimitiveType cppCanonicalPrimitive)
+                {
+                    var canonicalCSharpType = DefaultTypeConverter.GetCSharpPrimitiveType(converter, cppCanonicalPrimitive, csProperty);
+                    if (canonicalCSharpType is CSharpPrimitiveType canonicalPrimitive && canonicalPrimitive.Kind != storagePrimitiveKind)
+                    {
+                        intermediateValueType = canonicalPrimitive;
+                    }
+                }
+
                 csProperty.GetBody = (writer, element) =>
                 {
+                    if (isBoolReturn)
+                    {
+                        writer.Write($"return (({csBitFieldStorage.Name} >> {currentBitOffset}) & {bitmaskStr}) != 0;");
+                        writer.WriteLine();
+                        return;
+                    }
+
                     writer.Write("return unchecked((");
                     csProperty.ReturnType.DumpReferenceTo(writer);
                     writer.Write(")");
-                    writer.Write($"(({csBitFieldStorage.Name} >> {currentBitOffset}) & {bitmaskStr})");
+                    if (intermediateValueType != null)
+                    {
+                        writer.Write("(");
+                        intermediateValueType.DumpReferenceTo(writer);
+                        writer.Write(")");
+                    }
+                    if (isSignedReturn)
+                    {
+                        int shiftBitWidth = csBitFieldStorage.MaxBitWidth > 32 ? 64 : 32;
+                        int leftShift = shiftBitWidth - (currentBitOffset + bitWidth);
+                        int rightShift = shiftBitWidth - bitWidth;
+                        bool needsSignedStorageCast = storagePrimitiveKind is CSharpPrimitiveKind.UInt or CSharpPrimitiveKind.ULong;
+                        string storageExpr = needsSignedStorageCast
+                            ? $"(({(shiftBitWidth > 32 ? "long" : "int")}){csBitFieldStorage.Name})"
+                            : csBitFieldStorage.Name;
+
+                        if (leftShift == 0 && rightShift == 0)
+                        {
+                            writer.Write(storageExpr);
+                        }
+                        else if (leftShift == 0)
+                        {
+                            writer.Write($"({storageExpr} >> {rightShift})");
+                        }
+                        else
+                        {
+                            writer.Write($"(({storageExpr} << {leftShift}) >> {rightShift})");
+                        }
+                    }
+                    else
+                    {
+                        writer.Write($"(({csBitFieldStorage.Name} >> {currentBitOffset}) & ");
+                        if (needsSignedMaskCastInGetter)
+                        {
+                            writer.Write("unchecked((");
+                            csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
+                            writer.Write($"){bitmaskStr})");
+                        }
+                        else
+                        {
+                            writer.Write(bitmaskStr);
+                        }
+                        writer.Write(")");
+                    }
                     writer.Write(");");
                     writer.WriteLine();
                 };
                 csProperty.SetBody = (writer, element) =>
                 {
-                    writer.Write($"{csBitFieldStorage.Name} = ({csBitFieldStorage.Name} & unchecked((");
+                    writer.Write($"{csBitFieldStorage.Name} = ");
+                    if (isNarrowStorage)
+                    {
+                        writer.Write("unchecked((");
+                        csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
+                        writer.Write(")(");
+                    }
+                    writer.Write($"({csBitFieldStorage.Name} & unchecked((");
                     csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
-                    writer.Write($")0b{notBitMaskStr})) | ((((");
+                    writer.Write($")0b{notBitMaskStr})) | ((");
+                    if (isBoolReturn)
+                    {
+                        writer.Write("(value ? (");
+                        csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
+                        writer.Write(")1 : (");
+                        csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
+                        writer.Write(")0)");
+                    }
+                    else
+                    {
+                        writer.Write(needsUncheckedValueCast ? "unchecked((" : "((");
+                        csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
+                        writer.Write(")");
+                        if (intermediateValueType != null)
+                        {
+                            writer.Write("(");
+                            intermediateValueType.DumpReferenceTo(writer);
+                            writer.Write(")");
+                        }
+                        writer.Write("value)");
+                    }
+                    writer.Write(" & unchecked((");
                     csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
-                    writer.Write(")value) & (unchecked((");
-                    csBitFieldStorage.FieldType?.DumpReferenceTo(writer);
-                    writer.Write($"){bitmaskStr})) << {currentBitOffset}));");
+                    writer.Write($"){bitmaskStr})) << {currentBitOffset})");
+                    if (isNarrowStorage)
+                    {
+                        writer.Write("))");
+                    }
+                    writer.Write(";");
                     writer.WriteLine();
                 };
 
@@ -227,6 +358,30 @@ namespace CppAst.CodeGen.CSharp
                 return csField;
             }
         }
+        private static bool IsSignedBitFieldType(CSharpType returnType, CppType canonicalType, CSharpConverterOptions options)
+        {
+            if (returnType is CSharpPrimitiveType primitiveType)
+            {
+                return primitiveType.Kind is CSharpPrimitiveKind.SByte
+                    or CSharpPrimitiveKind.Short
+                    or CSharpPrimitiveKind.Int
+                    or CSharpPrimitiveKind.Long
+                    or CSharpPrimitiveKind.IntPtr;
+            }
+
+            if (canonicalType is CppPrimitiveType cppPrimitiveType)
+            {
+                return cppPrimitiveType.Kind is CppPrimitiveKind.Short
+                    or CppPrimitiveKind.Int
+                    or CppPrimitiveKind.Long
+                    or CppPrimitiveKind.LongLong
+                    or CppPrimitiveKind.IntPtr
+                    || (cppPrimitiveType.Kind == CppPrimitiveKind.Char && !options.CharAsByte);
+            }
+
+            return false;
+        }
+
         private static bool IsPrimitiveType(CppType cppType)
         {
             var canonicalType = cppType.GetCanonicalType();
