@@ -321,7 +321,7 @@ namespace CppAst.CodeGen.CSharp
 
         public static CppElementMappingRule MapType(this CppMappingRules dispatcher, string cppType, CSharpType csType, [CallerFilePath] string? mapOriginFilePath = null, [CallerLineNumber] int mapLineNumber = 0)
         {
-            var typeConverter = dispatcher.ConverterOptions.Plugins.OfType<DefaultTypeConverter>().FirstOrDefault();
+            var typeConverter = dispatcher.ConverterOptions?.Plugins.OfType<DefaultTypeConverter>().FirstOrDefault();
             if (typeConverter == null)
             {
                 throw new InvalidOperationException("Cannot find a DefaultTypeConverter plugin");
