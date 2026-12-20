@@ -4,3 +4,7 @@ project = "CppAst.CodeGen.sln"
 [github]
 user = "xoofx"
 repo = "CppAst.CodeGen"
+[nuget]
+user = "xoofx"
+# Publish with NuGet trusted publishing (GitHub OIDC): no NUGET_TOKEN secret is needed.
+trusted_publishing = true

@@ -10,9 +10,12 @@ on:
 
 jobs:
   build:
+    permissions:
+      id-token: write # Required by NuGet trusted publishing (GitHub OIDC)
+      actions: write
+      contents: write # Required to create the GitHub release, tag, release notes and assets
     runs-on: 'windows-latest'
     steps:
+      # No NuGet API key: dotnet-releaser exchanges the OIDC token for a short-lived key (nuget.trusted_publishing in src/dotnet-releaser.toml).
       - name: "Build, Test, Pack and Publish"
         uses: xoofx/.github/.github/actions/dotnet-releaser-action@main
-        with:
-          NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
