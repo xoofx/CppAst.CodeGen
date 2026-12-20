@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/build/">
+    <File Path="../.github/workflows/ci.yml" />
+    <File Path="../.gitignore" />
+    <File Path="../AGENTS.md" />
+    <File Path="../changelog.md" />
+    <File Path="../license.txt" />
+    <File Path="../readme.md" />
+    <File Path="Directory.Packages.props" />
+    <File Path="dotnet-releaser.toml" />
+    <File Path="global.json" />
+  </Folder>
+  <Project Path="CppAst.CodeGen/CppAst.CodeGen.csproj" />
+  <Project Path="CppAst.CodeGen.Tests/CppAst.CodeGen.Tests.csproj" />
+</Solution>
