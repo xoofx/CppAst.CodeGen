@@ -68,9 +68,10 @@ namespace CppAst.CodeGen.CSharp
                 }
 
                 var fieldCanonicalType = cppField.Type.GetCanonicalType();
-                if (fieldCanonicalType is CppEnum cppEnum)
+                // An enum's canonical type is its declared integer base, which can itself be a typedef.
+                while (fieldCanonicalType is CppTypedef or CppEnum)
                 {
-                    fieldCanonicalType = cppEnum.IntegerType.GetCanonicalType();
+                    fieldCanonicalType = fieldCanonicalType.GetCanonicalType();
                 }
 
                 if (csBitFieldStorage == null || (csBitFieldStorage.CurrentBitWidth + cppField.BitFieldWidth) > csBitFieldStorage.MaxBitWidth)

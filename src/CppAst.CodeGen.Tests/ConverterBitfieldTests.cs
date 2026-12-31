@@ -19,6 +19,23 @@ namespace CppAst.CodeGen.Tests;
 public class ConverterBitfieldTests
 {
     [Test]
+    public void EnumWithTypedefStorageCompilesAsFirstBitfield()
+    {
+        var text = GeneratedCodeTestHelper.GenerateSingleFile("""
+            typedef unsigned int Storage;
+            enum Format : Storage { Empty, Full };
+            struct Header { Format format : 2; };
+            """);
+        GeneratedCodeTestHelper.AssertContainsAll(text, "private uint __bitfield__0;");
+        using var compiled = CompiledGeneratedAssembly.Compile(text, checkOverflow: true);
+        var type = compiled.GetType("LibNative.libnative+Header");
+        var instance = Activator.CreateInstance(type)!;
+        var format = type.GetProperty("format")!;
+        format.SetValue(instance, Enum.ToObject(format.PropertyType, 1));
+        Assert.AreEqual(1u, GetPrivateField<uint>(type, instance, "__bitfield__0"));
+    }
+
+    [Test]
     public void UnsignedIntBitfieldSetterHasCorrectPrecedenceAndMask()
     {
         var text = GeneratedCodeTestHelper.GenerateSingleFile(@"
