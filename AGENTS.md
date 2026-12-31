@@ -56,4 +56,4 @@ All tests must pass and docs must be updated before submitting.
 
 ## References
 
-- The source of the package CppAst might be locally check out at `../CppAst/src/CppAst` in case there is a need to access the sourcecode.
+- For local work, check out `../CppAst.NET` beside this repository and pass `-p:UseLocalCppAst=true` to `dotnet build` and `dotnet test`. Also test against the default NuGet dependency before release.

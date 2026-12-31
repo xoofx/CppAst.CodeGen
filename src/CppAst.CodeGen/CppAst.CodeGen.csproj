@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Description>CppAst.CodeGen is an extensible P/Invoke Code Generator from C++ to C# for .NET</Description>
     <Copyright>Alexandre Mutel</Copyright>
     <Authors>Alexandre Mutel</Authors>
@@ -40,8 +40,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="CppAst" />
-    <!--<ProjectReference Include="..\..\..\CppAst\src\CppAst\CppAst.csproj" />-->
+    <PackageReference Include="CppAst" Condition="'$(UseLocalCppAst)' != 'true'" />
+    <ProjectReference Include="../../../CppAst.NET/src/CppAst/CppAst.csproj" Condition="'$(UseLocalCppAst)' == 'true'" />
   </ItemGroup>
 
   <Target Name="PatchVersion" AfterTargets="MinVer">
